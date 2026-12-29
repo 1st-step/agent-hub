@@ -14,23 +14,77 @@ def confirm(prompt):
     return input(prompt + " [д/Н] ").strip().lower() in ("да", "д", "yes", "y")
 
 
+def pool_label(pool, online):
+    return pool or ("из профиля Incus" if online else "default")
+
+
+def configure(args, preview):
+    cpu, memory, online, pool, image = 2, 2, False, None, incus.IMAGE
+    while True:
+        print(f"""
+    Настройки новой песочницы
+    1   Процессоры (CPU)     {cpu}
+    2   Память               {memory} ГиБ
+    3   Сеть                 {"включена" if online else "выключена"} · переключить
+    4   Хранилище            {pool_label(pool, online)}
+    5   Ubuntu 24.04         {image}
+        Папки и ключи хоста не подключаются.
+    0   Отменить
+    """)
+        choice = input("Enter — " + ("показать план" if preview else "перейти к подтверждению")
+                       + " или номер настройки: ").strip()
+        if choice == "0":
+            return []
+        if not choice:
+            args.extend(["--cpu", str(cpu), "--memory", str(memory), "--image", image])
+            if pool:
+                args.extend(["--pool", pool])
+            if online:
+                args.append("--online")
+            return [*args, "--dry-run" if preview else "--confirm"]
+        if choice == "3":
+            online = not online
+            continue
+        prompts = {"1": "Число процессоров", "2": "Объём памяти в ГиБ",
+                   "4": "Имя пула Incus или - для автоматического выбора",
+                   "5": "Образ Ubuntu 24.04 (local: или images: и 64 шестнадцатеричных символа SHA-256) или - для стандартного"}
+        if choice not in prompts:
+            print("Выберите номер настройки от 1 до 5.")
+            continue
+        value = input(prompts[choice] + " (Enter — оставить): ").strip()
+        if not value:
+            continue
+        new_pool, new_image = pool, image
+        if choice == "4":
+            new_pool = None if value == "-" else value
+        if choice == "5":
+            new_image = incus.IMAGE if value == "-" else value
+        try:
+            cpu, memory = incus.settings(value if choice == "1" else cpu,
+                                         value if choice == "2" else memory, new_image, new_pool)
+            pool, image = new_pool, new_image
+        except ValueError as exc:
+            print(exc)
+
+
 def wizard():
     print("""
     Agent Hub  ·  установка в Incus
-    1   Начать с чистого рабочего места
+    1   Новая песочница и настройки
     2   Восстановить из проверенного каталога
     3   Проверить существующую песочницу
     4   Открыть панель
     5   Посмотреть запуски и сбои
     6   Проверить обработчики на двух примерах
     7   Добавить правила в проект
+    8   Настройки и план без установки
     0   Выйти
     """)
     selected = input("Что сделать? [1] ").strip() or "1"
     if selected == "0":
         return []
-    if selected not in {"1", "2", "3", "4", "5", "6", "7"}:
-        raise ValueError("Выберите пункт от 0 до 7")
+    if selected not in {"1", "2", "3", "4", "5", "6", "7", "8"}:
+        raise ValueError("Выберите пункт от 0 до 8")
     name = input("Имя отдельной песочницы [agent-hub] ").strip() or "agent-hub"
     args = [{"3": "doctor", "4": "open", "5": "monitor", "6": "demo", "7": "rules"}.get(selected, "install"), "--name", name]
     if selected == "7":
@@ -43,10 +97,8 @@ def wizard():
         if not source:
             raise ValueError("Укажите каталог восстановления")
         args.extend(["--from-dir", source])
-    if selected in ("1", "2"):
-        if confirm("Подключить сеть для работы с поставщиками ИИ? Локальная панель работает без неё."):
-            args.append("--online")
-        args.append("--confirm")
+    if selected in ("1", "2", "8"):
+        return configure(args, selected == "8")
     return args
 
 
@@ -69,7 +121,9 @@ def parser():
             a.add_argument("--online", action="store_true")
             a.add_argument("--dry-run", action="store_true")
             a.add_argument("--confirm", action="store_true")
-            a.add_argument("--pool", default="default")
+            a.add_argument("--cpu", default=2, help="число процессоров (по умолчанию 2)")
+            a.add_argument("--memory", default=2, metavar="GiB", help="память в целых ГиБ (по умолчанию 2)")
+            a.add_argument("--pool", help="пул Incus (автономно default, с сетью из профиля)")
             a.add_argument("--image", default=incus.IMAGE)
         if action == "owner":
             a.add_argument("--hub", required=True, type=Path)
@@ -101,7 +155,9 @@ def main(argv=None):
     a = parser().parse_args(args)
     g = incus.Guest(a.name)
     if a.action == "install":
-        print(f"Новый экземпляр {g.name} · {a.image} · 2 процессора · 2 ГиБ памяти")
+        cpu, memory = incus.settings(a.cpu, a.memory, a.image, a.pool)
+        print(f"Новый экземпляр {g.name} · {a.image} · CPU {cpu} · {memory} ГиБ памяти")
+        print("Хранилище:", pool_label(a.pool, a.online))
         print("Сеть:", "включена, только для доверенного пользователя" if a.online else "выключена")
         print("Папки хоста и ключи не подключаются. Для получения образа хосту может понадобиться сеть.")
         if a.from_dir:
@@ -112,12 +168,16 @@ def main(argv=None):
             raise ValueError("Нужен настроенный Incus. См. README, раздел «Подготовка».")
         if a.confirm and not confirm("Создать новую песочницу с этими параметрами?"):
             return 0
-        g.install(source=a.from_dir, online=a.online, image=a.image, pool=a.pool)
+        g.install(source=a.from_dir, online=a.online, image=a.image, pool=a.pool, cpu=cpu, memory=memory)
         print(f"Готово. Откройте ./hubctl open --name {g.name}")
     elif a.action == "doctor":
         info = g.check()
         print(g.name, info["status"], "сеть:", info["config"].get("user.agent-hub-network", "offline"))
         print("Образ:", info["config"].get("volatile.base_image", "—"), flush=True)
+        root = next(d for d in info["expanded_devices"].values() if d.get("type") == "disk")
+        limits = info["expanded_config"]
+        print("CPU", limits.get("limits.cpu", "—"), "· память", limits.get("limits.memory", "—"),
+              "· хранилище", root["pool"])
         g.health()
         print("Панель: HTTP 200 · изоляция проверена", flush=True)
         g.execute("/usr/bin/python3", "-EBs", "-m", "hub.tools")

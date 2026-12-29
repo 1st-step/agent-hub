@@ -17,6 +17,17 @@ FILES = ("__init__.py", "backup.py", "guest.py", "workspace.py", "workspace_http
          "web/index.html", "web/app.js", "web/style.css", "agent-hub.service")
 
 
+def settings(cpu, memory, image, pool):
+    for value in (cpu, memory):
+        if not re.fullmatch(r"[1-9][0-9]*", str(value)):
+            raise ValueError("Введите положительное целое число без единиц измерения.")
+    if not re.fullmatch(r"(?:images:ubuntu/24\.04|(?:local:|images:)[0-9a-f]{64})", image):
+        raise ValueError("Нужен образ Ubuntu 24.04 либо полный отпечаток доверенного образа.")
+    if pool is not None and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", pool):
+        raise ValueError("Некорректное имя хранилища")
+    return int(cpu), int(memory)
+
+
 def validate(info, online=False):
     if info.get("type") != "container" or info["config"].get("user.agent-hub") != MARK:
         raise ValueError("Чужой экземпляр. Выберите другое имя.")
@@ -94,27 +105,30 @@ class Guest:
     def python(self, *args, **kw):
         return self.execute("/usr/bin/python3", "-EBs", "-m", "hub.guest", *args, **kw)
 
-    def install(self, *, source=None, online=False, image=IMAGE, pool="default"):
+    def install(self, *, source=None, online=False, image=IMAGE, pool=None, cpu=2, memory=2):
+        cpu, memory = settings(cpu, memory, image, pool)
         if self.info():
             raise ValueError("Имя занято. Выберите другое или запустите doctor. Данные не менялись.")
-        if not re.fullmatch(r"(?:images:ubuntu/24\.04|(?:local:|images:)[0-9a-f]{64})", image):
-            raise ValueError("Нужен образ Ubuntu 24.04 либо полный отпечаток доверенного образа.")
-        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", pool):
-            raise ValueError("Некорректное имя хранилища")
         with tempfile.TemporaryFile() as app, tempfile.TemporaryFile() as bundle:
             runtime(app)
             if source:
                 backup.write_bundle(data_files(source), bundle)
                 bundle.seek(0)
             print("1/4 · Подготовка Ubuntu. Существующие экземпляры не изменяются.", flush=True)
-            devices = [] if online else ["--no-profiles", "-s", pool]
+            devices = [] if online else ["--no-profiles"]
+            if pool or not online:
+                devices.extend(["-s", pool or "default"])
             command("init", image, self.target, *devices, "-c", "user.agent-hub=" + MARK,
                     "-c", "user.agent-hub-network=" + ("online" if online else "offline"),
-                    "-c", "limits.memory=2GiB", "-c", "limits.cpu=2")
+                    "-c", f"limits.memory={memory}GiB", "-c", f"limits.cpu={cpu}")
             self.provision(app, bundle if source else None, online)
 
     def provision(self, app, bundle, online):
-        validate(self.info(), online)
+        try:
+            validate(self.info(), online)
+        except ValueError as exc:
+            raise ValueError(f"{exc} Экземпляр {self.name} создан и не запущен. "
+                             "Для повторной установки выберите свободное имя.") from exc
         print("2/4 · Проверка изоляции и запуск экземпляра.", flush=True)
         command("start", self.target)
         self.wait_ready()
