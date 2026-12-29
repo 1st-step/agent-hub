@@ -1,0 +1,24 @@
+[Unit]
+Description=Agent Hub workspace
+After=local-fs.target
+
+[Service]
+Type=simple
+User=hub
+Group=hub
+WorkingDirectory=/opt/agent-hub
+Environment=HOME=/var/lib/agent-hub
+Environment=PATH=/var/lib/agent-hub/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 -EBs -m hub.workspace --data /var/lib/agent-hub --port 8765
+Restart=on-failure
+RestartSec=4s
+UMask=0077
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/agent-hub
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
