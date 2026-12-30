@@ -1,5 +1,6 @@
 import io
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -68,6 +69,32 @@ class OwnerInstall(unittest.TestCase):
         (self.dist/"index.html").write_text('<script src="https://example.invalid/a.js"></script>')
         with self.assertRaises(ValueError):
             self.bundle()
+
+    def test_offline_dashboard_imports_route_from_owner_bundle(self):
+        hub = self.make_repo("routing", {
+            "scripts/project_updates.py": "from lib.api_rotation import route\n",
+            "lib/api_rotation.py": "from lib.resolve_consumer_route import route\n",
+            "lib/resolve_consumer_route.py": "route = 'fixture'\n",
+            "lib/consumers.json": "private routing settings",
+            "_docs/knowledge/requirements.json": "private project rules",
+        })
+        _, data = owner.prepare(hub, self.panel)
+        guest = self.work / "guest"
+        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+            archive.extractall(guest, filter="data")
+        root = guest / "home/.agents"
+        check = (
+            "import sys; sys.path[:0] = sys.argv[1:]; "
+            "from hub_dashboard_server import project_updates; "
+            "print(project_updates.route)"
+        )
+        output = subprocess.check_output([
+            sys.executable, "-IBS", "-c", check, str(guest / "dashboard/server"),
+            str(root / "scripts"), str(root),
+        ], cwd=guest, text=True)
+        self.assertEqual(output.strip(), "fixture")
+        self.assertFalse((root / "lib/consumers.json").exists())
+        self.assertFalse((root / "_docs/knowledge/requirements.json").exists())
 
     def test_dry_run_never_connects(self):
         result=owner.install(None,self.hub,self.panel,True)

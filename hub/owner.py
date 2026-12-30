@@ -129,7 +129,7 @@ def _sources(hub, dashboard, hs, ds):
         raise ValueError("Отсутствует зафиксированный сервер панели.")
     by_module = {}
     for p in hs:
-        if re.fullmatch(r"lib/(?:llm|llm_clients|llm_masking|api_rotation|agent_registry|agent_registry_constants)\.py", p):
+        if re.fullmatch(r"lib/(?:llm|llm_clients|llm_masking|api_rotation|resolve_consumer_route|agent_registry|agent_registry_constants)\.py", p):
             by_module.setdefault("lib", []).append(p)
         elif re.fullmatch(r"skills/session-summarizer/scripts/(?:audit_artifact\.py|session_summary_pkg/[a-z_]+\.py)", p):
             by_module.setdefault(p.split("/")[3].removesuffix(".py"), []).append(p)
