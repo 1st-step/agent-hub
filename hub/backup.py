@@ -1,5 +1,4 @@
 """Transfer selected Agent Hub data to a local encrypted restic repository."""
-import argparse
 import errno
 from collections import Counter
 from contextlib import contextmanager, nullcontext
@@ -11,7 +10,6 @@ from pathlib import Path, PurePosixPath
 import re
 import stat
 import subprocess
-import sys
 import tarfile
 import tempfile
 
@@ -73,17 +71,25 @@ def disjoint(a, b):
     require(not within(a, b) and not within(b, a), "Вход, копия и назначение пересекаются")
 
 
-def selection(home, projects):
-    require(home.is_dir(), "Укажите существующий корень данных")
+def hub_sources(hub):
     sources = {}
     for rel in HUB_PATHS:
-        path = path_arg(home / ".agents" / rel)
+        path = path_arg(hub / rel)
         if path.exists():
             sources[".agents/" + rel] = path
-    portable = [p for p in (path_arg(home / "portable"), path_arg(home / ".agents/portable")) if p.exists()]
-    require(len(portable) < 2, "Найдены два каталога portable. Уточните корень данных")
-    if portable:
-        sources["portable"] = portable[0]
+    portable = path_arg(hub / "portable")
+    if portable.exists():
+        sources["portable"] = portable
+    return sources
+
+
+def selection(home, projects):
+    require(home.is_dir(), "Укажите существующий корень данных")
+    sources = hub_sources(home / ".agents")
+    portable = path_arg(home / "portable")
+    if portable.exists():
+        require("portable" not in sources, "Найдены два каталога portable. Уточните корень данных")
+        sources["portable"] = portable
     for name in sorted(set(projects)):
         require(valid_project_name(name), "Недопустимое имя проекта")
         candidates = [p for p in (path_arg(home / "projects" / name), path_arg(home / "dev" / name)) if p.is_dir()]
@@ -211,7 +217,7 @@ def prior_origins(sources):
     return result
 
 
-def project_origins(sources):
+def project_origins(sources, previous=None):
     old = prior_origins(sources)
     locations = {}
     for name, source in sources.items():
@@ -227,6 +233,15 @@ def project_origins(sources):
             isinstance(v, str) and re.fullmatch(r"[a-f0-9]{64}", v) for v in values),
             "Повреждены сведения о прежнем каталоге проекта")
         origins[key] = sorted({*values, hashlib.sha256(str(path).encode()).hexdigest()})
+    for key, paths in (previous or {}).items():
+        require(key in origins, "Прежний путь относится к проекту вне выбранных данных")
+        for path in paths:
+            digest = hashlib.sha256(str(path).encode()).hexdigest()
+            require(not any(isinstance(values, list) and digest in values
+                            for other, values in {**old, **origins}.items() if other != key),
+                    "Один прежний путь соответствует разным проектам")
+            origins[key] = sorted({*origins[key], digest})
+        require(len(origins[key]) < 2048, "Слишком много прежних путей")
     return json.dumps(origins, ensure_ascii=True).encode()
 
 
@@ -236,10 +251,10 @@ def record_bytes(archive, name, raw):
     archive.addfile(header, BytesIO(raw))
 
 
-def write_bundle(sources, dest=None, *, omissions=(), inspect=False, paths=False):
+def write_bundle(sources, dest=None, *, omissions=(), inspect=False, paths=False, previous=None):
     manifest, skipped = {}, Counter()
     review, roots, blockers = set(omissions), {}, {} if inspect else None
-    origins = project_origins(sources)
+    origins = project_origins(sources, previous)
     with tarfile.open(fileobj=dest, mode="w|") if dest else nullcontext() as archive:
         for out, source in sources.items():
             root_counts = Counter()
@@ -292,18 +307,25 @@ def lookup(repo, key, snapshot):
 
 
 def save(args):
-    from .backup_options import reviewed_sources
-    sources, omissions = reviewed_sources(args)
+    from .backup_options import owner_hub, reviewed_sources
+    sources, omissions, previous = reviewed_sources(args)
     if args.action == "inspect":
-        return write_bundle(sources, omissions=omissions, inspect=True, paths=args.paths)
+        return write_bundle(sources, omissions=omissions, inspect=True, paths=args.paths, previous=previous)
     if args.action == "plan":
-        return write_bundle(sources, omissions=omissions)
+        return write_bundle(sources, omissions=omissions, previous=previous)
     repo, key = repository(args)
-    for source in sources.values():
+    boundaries = list(sources.values())
+    if args.agents_root:
+        root = path_arg(args.agents_root)
+        boundaries.append(root)
+        linked = owner_hub(root)
+        if linked:
+            boundaries.append(linked)
+    for source in boundaries:
         disjoint(source, repo)
         disjoint(source, key)
     with tempfile.TemporaryFile() as buf:
-        summary = write_bundle(sources, buf, omissions=omissions)
+        summary = write_bundle(sources, buf, omissions=omissions, previous=previous)
         buf.seek(0)
         lines = restic(repo, key, ["backup", "--json", "--stdin", "--stdin-filename", PAYLOAD,
                                    "--tag", TAG], stdin=buf).splitlines()
@@ -372,26 +394,8 @@ def restore(args):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Перенос данных Agent Hub")
-    parser.add_argument("action", nargs="?", default="plan", choices=["inspect", "plan", "save", "restore"])
-    parser.add_argument("--home", default=str(Path.home()))
-    parser.add_argument("--project", action="append", default=[])
-    parser.add_argument("--exclude-list")
-    parser.add_argument("--paths", action="store_true")
-    parser.add_argument("--all-projects", action="store_true")
-    parser.add_argument("--repo")
-    parser.add_argument("--password-file")
-    parser.add_argument("--snapshot")
-    parser.add_argument("--target")
-    args = parser.parse_args(argv)
-    os.umask(0o077)
-    try:
-        result = restore(args) if args.action == "restore" else save(args)
-    except (OSError, ValueError, KeyError, tarfile.TarError) as exc:
-        print(str(exc), file=sys.stderr)
-        return 1
-    print(json.dumps(result, ensure_ascii=False))
-    return 0
+    from .backup_options import main as run
+    return run(argv)
 
 
 if __name__ == "__main__":

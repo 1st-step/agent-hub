@@ -2,16 +2,16 @@
 
 # Agent Hub
 
-Run a personal workspace for projects, tasks, chats and agent checks in a local Incus container. The interface and interactive installer are in Russian. Version 0.1.1 supports Linux and uses the MIT license. No accounts, personal data, private dashboard or model subscriptions are included.
+Run a personal workspace for projects, tasks, chats and agent checks in a local Incus container. The interface and interactive installer are in Russian. Version 0.2.0 supports Linux and uses the MIT license. No accounts, personal data, private dashboard or model subscriptions are included.
 
 ## Start offline
+
+This local build is version 0.2.0. From the directory containing the archive and checksum file, run `sha256sum -c SHA256SUMS` and `tar -xzf agent-hub-0.2.0.tar.gz`. Run the commands below from the extracted directory containing `hubctl`.
 
 Use Python 3.12+, Git and an [initialized local Incus server](https://linuxcontainers.org/incus/docs/main/howto/initialize/) with a storage pool. Install [restic](https://restic.readthedocs.io/en/stable/020_installation.html) for encrypted transfers. Use your regular Linux account.
 
 ```sh
 incus list local:
-git clone --branch v0.1.1 https://github.com/pro-target/agent-hub.git
-cd agent-hub
 ./hubctl install --dry-run
 ./hubctl install
 ./hubctl doctor
@@ -38,7 +38,7 @@ Use positive whole numbers for CPU and memory. For trusted images use local: or 
 ./hubctl install --dry-run --name agent-hub-work --cpu 4 --memory 8 --pool default
 ```
 
-If using [release assets](https://github.com/pro-target/agent-hub/releases/tag/v0.1.1), download both files, run `sha256sum -c SHA256SUMS`, extract `tar -xzf agent-hub-0.1.1.tar.gz` and run `./hubctl` from the extracted directory. Check pool names with `incus storage list local:` if allowed.
+Check pool names with `incus storage list local:` if allowed.
 
 Keep the terminal open. Use Chrome or Firefox with direct access to *.localhost. The local link carries a private access key. Ctrl+C closes browser access. Stop and restart the guest with `./hubctl stop` and `./hubctl start`.
 
@@ -57,6 +57,18 @@ Rules cover goals, acceptance, roles, recovery and handoff. The tool creates mis
 Use `./hubctl install --online --name agent-hub-online` for a separate connected workspace. Supply the same name to each subsequent command. The default Incus profile must provide managed networking and a root disk. If the profile check fails after creation, the guest remains stopped and retains its name. Choose a free name for the next installation. Use `./hubctl shell --name agent-hub-online` to install and authenticate clients as the guest user. Executables must be in ~/.local/bin, /usr/local/bin, /usr/bin or /bin. Codex, Claude Code and Pi can answer in the panel using restricted tools. Gemini CLI, OpenCode, Antigravity and ZCode require manual use. The [client guide](docs/tools.md) includes ai-r and Session Watch as optional tools.
 
 Connected clients can send selected history and data to providers. Clients share a guest account and may read across projects. Containers share the host kernel. Use independent trusted hosts, accounts, storage and keys for separate owners. Share this repository URL only.
+
+## Grouped project directory
+
+Use `--agents-root` for a checkout containing `hub/`, `dashboard/`, `session-watch/`, `ai-r/` and `installer/`. For a hub installed in a physical `~/.agents` directory, a direct owner-created link at `~/dev/agents/hub` is supported. Keep the repository, password file and restore destination outside both trees. Select each component by its stable key: `hub`, `hub-dashboard`, `session-watch`, `ai-r` or `agent-hub`. Selecting `hub` includes the [documented owner data](docs/backup.md) such as tasks and chats. Other components include their selected working files with the usual exclusions.
+
+```sh
+./hubctl backup inspect --agents-root "$HOME/dev/agents" --project hub-dashboard
+./hubctl backup save --agents-root "$HOME/dev/agents" --project hub --project hub-dashboard \
+  --previous-root "hub-dashboard=$HOME/dev/hub-dashboard" --repo "$repo" --password-file "$key"
+```
+
+Prepare `repo` and `key` as described under Transfer. For sessions referencing a former project location, supply its old absolute path with `--previous-root`. The mapping stores the path hash. Use `--previous-root "hub=$HOME/.agents"` for the hub's own chats. Restore into an empty directory outside the checkout with `backup restore`.
 
 ## Transfer
 
